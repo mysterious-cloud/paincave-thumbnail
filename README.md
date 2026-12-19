@@ -29,15 +29,44 @@ Variables and defaults: [`../paincave/docs/development.md` §4](../paincave/docs
 | Variable | Default / when needed |
 |---|---|
 | `THUMBNAIL_LLM_URL` | `http://127.0.0.1:5140/v1/paincave-thumbnail/run`; a fresh prompt asks Claude there (mysterious-llm, the owner's subscription: every LLM call goes through it, never an API key) |
-| `IMAGE_MODEL` | `Rundiffusion/Juggernaut-Lightning-Flux` for a new recipe; overrides a saved model when set |
-| `TOGETHER_API_KEY` | Needed only when rendering a new image |
+| `IMAGE_PROVIDER` | `cloudflare` for a new recipe; overrides a saved provider when set ([Image providers](#image-providers)) |
+| `IMAGE_MODEL` | The provider's default for a new recipe; overrides a saved model when set, and must be one of the active provider's |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | `cloudflare`: needed only when rendering a new image. The token needs the *Workers AI* permission (the dashboard's "Workers AI" token template) |
+| `TOGETHER_API_KEY` | `together`: needed only when rendering a new image |
 
 Skipping existing artwork, repairing derivatives and printing a cached prompt need
-no API keys. Rendering a saved/supplied prompt needs only the Together key. A fresh
+no API keys. Rendering a saved/supplied prompt needs only the provider's keys. A fresh
 prompt needs mysterious-llm running (`mysterious llm health`).
-Remove or update any old `IMAGE_MODEL=black-forest-labs/FLUX.1-schnell` override:
-Together now marks that serverless endpoint unavailable, and the CLI rejects it
-before spending on a prompt. [Provider status](https://www.together.ai/models/flux-1-schnell-2).
+
+## Image providers
+
+The image comes from one provider, an `ImageProvider` in `src/generate.py`. Adding
+one is a subclass (`name`, `default_model`, `keys`, `render(recipe)`) added to
+`PROVIDERS`: `render` makes one request and returns a square image of 512px or
+more, which the generator reduces to 512px.
+
+| `IMAGE_PROVIDER` | Service | Default model | Request |
+|---|---|---|---|
+| `cloudflare` (default since 2026-12-19) | [Workers AI](https://developers.cloudflare.com/workers-ai/models/) REST API | `@cf/black-forest-labs/flux-2-klein-4b` | A form with prompt, seed, width and height (512px); steps are fixed at 4. `@cf/black-forest-labs/flux-1-schnell` takes JSON and answers 1024px |
+| `together` | [Together image API](https://docs.together.ai/reference/post-images-generations) | `Rundiffusion/Juggernaut-Lightning-Flux` (28 steps) | 512px PNG as base64 |
+
+A recipe names its provider (`image_provider`). Without `IMAGE_PROVIDER`, a saved
+recipe keeps its provider, model and steps. A recipe from before providers
+existed (no `image_provider`: all Together's) moves to the default provider. On a
+change of provider the prompt and seed carry over; the model and steps become
+the new provider's defaults.
+
+Cloudflare's [pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
+(read 2026-12-19): FLUX.2 klein 4B costs 26.05 neurons per 512px output tile, so
+one cover; 10,000 neurons a day are free, then $0.011 per 1,000. Why the move:
+Together answered 503 for Juggernaut Lightning Flux and its FLUX.2 models on
+2026-12-18 and 19. TODO: the Cloudflare provider has offline contract tests only;
+it has not rendered a live image, and FLUX.1 schnell's seed is unconfirmed (its
+page's example sends one, its schema lists only prompt and steps).
+
+Together marks `black-forest-labs/FLUX.1-schnell` unavailable on serverless; the
+CLI rejects it there before spending on a prompt.
+[Provider status](https://www.together.ai/models/flux-1-schnell-2).
 
 ## Usage
 
@@ -75,9 +104,9 @@ can change the saved prompt without changing artwork.
    surrealist fine art (Magritte, de Chirico, Dalí), night cities, big skies,
    cosmic vistas; title as loose theme only; BPM sets mood; bold compositions
    that read at 128px.
-2. Save the prompt and image settings **before** requesting a render. Together
-   renders one 512×512 image using `response_format="base64"`; the response field
-   is `b64_json`. The response must decode into exactly 512×512.
+2. Save the prompt and image settings **before** requesting a render. The
+   [provider](#image-providers) renders one image, answered as base64. It must
+   decode into a square of 512px or more, and is reduced to 512×512.
 3. Pillow resizes with LANCZOS and encodes AVIF at quality 60, speed 8. All four
    files are encoded before publication from a recoverable staging directory:
 
@@ -92,13 +121,13 @@ Speed 8 favors quick encoding on Pillow's 0–10 scale.
 [Pillow AVIF options](https://pillow.readthedocs.io/en/stable/handbook/image-file-formats.html#avif).
 
 All four sizes cost one image request in total. Fresh renders encode each size
-directly from the provider's decoded PNG. Repairing from a lossy master introduces
+directly from the provider's decoded image. Repairing from a lossy master introduces
 another compression generation. The app's thumbnail URLs use `.avif` exclusively.
 
 ### Saved recipes and recovery
 
 - `thumbnail-prompt.json`: most recently prepared prompt/recipe. Stores version,
-  prompt, prompt model, image model, seed, requested steps and dimensions. Both
+  prompt, prompt model, image provider and model, seed, requested steps and dimensions. Both
   `--prompt-only` and generation save it. It can differ from the current artwork.
 - `thumbnail.json`: recipe of the last successfully published generated image.
   Use it with `--prompt-file` to return to that artwork's prompt/settings.
@@ -116,14 +145,15 @@ This is process-interruption recovery, not a power-loss durability guarantee.
 
 After an image request fails, retry the ordinary command (add `--regenerate` if
 replacing existing art). Omit `--new-prompt` to reuse the saved concept and seed.
-The prompt request to mysterious-llm waits up to 180 seconds, with no retry. Together has a
+The prompt request to mysterious-llm waits up to 180 seconds, with no retry. Every provider has a
 60-second request timeout and no automatic retries: an ambiguous timeout may have
 already generated a billed image, so rerunning explicitly can incur another charge.
 
-Juggernaut Lightning starts at 28 steps, matching Together's published example;
-`--steps` overrides this and is saved. Switching to another model drops the old
-model's step count and uses provider defaults unless `--steps` is supplied.
-Model overrides must support this CLI's square 512px/base64 request contract.
+Together's Juggernaut Lightning starts at 28 steps, matching Together's published
+example; Cloudflare's default sends none (FLUX.2 klein is fixed at 4). `--steps`
+overrides this and is saved. Switching to another model drops the old model's step
+count and uses provider defaults unless `--steps` is supplied.
+Model overrides must support the provider's request contract above.
 These settings have offline contract coverage; live image quality, cost and
 latency have not been benchmarked. [Together model example](https://www.together.ai/models/juggernaut-lightning-flux),
 [image API](https://docs.together.ai/reference/post-images-generations).

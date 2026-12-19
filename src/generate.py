@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pain Cave Thumbnail Generator — cached prompts and artwork via Together AI."""
+"""Pain Cave Thumbnail Generator — cached prompts, and artwork from an image provider (Cloudflare Workers AI, Together)."""
 
 import argparse
 import base64
@@ -13,6 +13,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+import uuid
 from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
@@ -35,12 +36,7 @@ OUTPUTS = {
 LLM_URL = os.environ.get(
     "THUMBNAIL_LLM_URL", "http://127.0.0.1:5140/v1/paincave-thumbnail/run"
 )
-DEFAULT_IMAGE_MODEL = "Rundiffusion/Juggernaut-Lightning-Flux"
-DEFAULT_STEPS = {DEFAULT_IMAGE_MODEL: 28}
-RETIRED_MODELS = {
-    "black-forest-labs/FLUX.1-schnell",
-    "black-forest-labs/FLUX.1-schnell-Free",
-}
+SIZE = 512
 AVIF_QUALITY = 60
 AVIF_SPEED = 8
 
@@ -100,35 +96,147 @@ def validate_prompt(prompt) -> str:
     return prompt.strip()
 
 
-def generate_image(recipe: dict) -> Image.Image:
-    # Do not automatically resubmit an image request after an ambiguous timeout.
-    with Together(timeout=60, max_retries=0) as client:
-        response = client.images.generate(
-            prompt=recipe["prompt"],
-            model=recipe["image_model"],
-            width=512,
-            height=512,
-            seed=recipe["seed"],
-            n=1,
-            response_format="base64",
-            output_format="png",
-            **({"steps": recipe["steps"]} if recipe["steps"] is not None else {}),
-        )
-    data = getattr(response, "data", None)
-    encoded = (
-        getattr(data[0], "b64_json", None) if isinstance(data, list) and data else None
-    )
+def decode_image(encoded, provider: str) -> Image.Image:
     if not isinstance(encoded, str) or not encoded:
-        raise ValueError("Together returned no base64 image")
+        raise ValueError(f"{provider} returned no base64 image")
     try:
         raw = base64.b64decode(encoded, validate=True)
         with Image.open(BytesIO(raw)) as img:
             img.load()
-            if img.size != (512, 512):
-                raise ValueError(f"Expected a 512x512 image, received {img.size}")
             return img.convert("RGB")
     except (OSError, binascii.Error) as exc:
-        raise ValueError("Together returned an invalid image") from exc
+        raise ValueError(f"{provider} returned an invalid image") from exc
+
+
+class ImageProvider:
+    """One image service. A new one subclasses this and joins PROVIDERS; IMAGE_PROVIDER picks it.
+
+    render() makes exactly one request for the recipe (prompt, image_model, seed, steps) and never resubmits:
+    after an ambiguous timeout the image may already be billed. It returns a square image of SIZE or larger.
+    """
+
+    name: str
+    label: str
+    default_model: str
+    keys: tuple[str, ...]
+    default_steps: dict[str, int] = {}
+    retired: dict[str, str] = {}
+
+    def render(self, recipe: dict) -> Image.Image:
+        raise NotImplementedError
+
+
+class Cloudflare(ImageProvider):
+    """Workers AI over its REST API: https://developers.cloudflare.com/workers-ai/models/"""
+
+    name = "cloudflare"
+    label = "Cloudflare"
+    default_model = "@cf/black-forest-labs/flux-2-klein-4b"
+    keys = ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN")
+    # These take JSON and choose their own size (1024px); every other model takes a form with width and height.
+    # FLUX.1 schnell: its page's example sends a seed, its schema lists only prompt and steps (8 at most).
+    json_models = {"@cf/black-forest-labs/flux-1-schnell"}
+
+    def render(self, recipe: dict) -> Image.Image:
+        model = recipe["image_model"]
+        fields = {"prompt": recipe["prompt"], "seed": recipe["seed"]}
+        if recipe["steps"] is not None:
+            fields["steps"] = recipe["steps"]
+        if model in self.json_models:
+            body, content_type = json.dumps(fields).encode(), "application/json"
+        else:
+            boundary = uuid.uuid4().hex
+            fields |= {"width": SIZE, "height": SIZE}
+            body = "".join(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
+                for key, value in fields.items()
+            ).encode() + f"--{boundary}--\r\n".encode()
+            content_type = f"multipart/form-data; boundary={boundary}"
+        request = urllib.request.Request(
+            f"https://api.cloudflare.com/client/v4/accounts/{os.environ['CLOUDFLARE_ACCOUNT_ID']}/ai/run/{model}",
+            data=body,
+            headers={
+                "authorization": f"Bearer {os.environ['CLOUDFLARE_API_TOKEN']}",
+                "content-type": content_type,
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                answer = json.load(response)
+        except urllib.error.HTTPError as exc:
+            raise ValueError(
+                f"Cloudflare refused the image ({exc.code}): {self.errors(exc.read())}"
+            ) from exc
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Cloudflare image request failed: {exc}") from exc
+        if not isinstance(answer, dict) or not answer.get("success"):
+            raise ValueError(f"Cloudflare refused the image: {self.errors(json.dumps(answer).encode())}")
+        result = answer.get("result")
+        return decode_image(result.get("image") if isinstance(result, dict) else None, self.label)
+
+    @staticmethod
+    def errors(body: bytes) -> str:
+        """Cloudflare's own messages from its envelope, else the start of the body."""
+        text = body.decode(errors="replace")
+        try:
+            listed = json.loads(text).get("errors")
+            return "; ".join(str(e.get("message", e)) for e in listed) or text[:200]
+        except (ValueError, AttributeError, TypeError):
+            return text[:200]
+
+
+class TogetherAI(ImageProvider):
+    """Together's image API: https://docs.together.ai/reference/post-images-generations"""
+
+    name = "together"
+    label = "Together"
+    default_model = "Rundiffusion/Juggernaut-Lightning-Flux"
+    keys = ("TOGETHER_API_KEY",)
+    default_steps = {default_model: 28}
+    retired = dict.fromkeys(
+        ("black-forest-labs/FLUX.1-schnell", "black-forest-labs/FLUX.1-schnell-Free"),
+        "Together FLUX Schnell is unavailable on serverless; set IMAGE_MODEL to a supported model",
+    )
+
+    def render(self, recipe: dict) -> Image.Image:
+        with Together(timeout=60, max_retries=0) as client:
+            response = client.images.generate(
+                prompt=recipe["prompt"],
+                model=recipe["image_model"],
+                width=SIZE,
+                height=SIZE,
+                seed=recipe["seed"],
+                n=1,
+                response_format="base64",
+                output_format="png",
+                **({"steps": recipe["steps"]} if recipe["steps"] is not None else {}),
+            )
+        data = getattr(response, "data", None)
+        return decode_image(
+            getattr(data[0], "b64_json", None) if isinstance(data, list) and data else None,
+            self.label,
+        )
+
+
+PROVIDERS = {provider.name: provider for provider in (Cloudflare(), TogetherAI())}
+DEFAULT_PROVIDER = Cloudflare.name
+
+
+def image_provider(name) -> ImageProvider:
+    if name not in PROVIDERS:
+        raise ValueError(f"IMAGE_PROVIDER must be one of: {', '.join(PROVIDERS)}")
+    return PROVIDERS[name]
+
+
+def generate_image(recipe: dict) -> Image.Image:
+    # A recipe saved before providers existed is Together's
+    provider = image_provider(recipe.get("image_provider", TogetherAI.name))
+    img = provider.render(recipe)
+    if img.width != img.height or img.width < SIZE:
+        raise ValueError(
+            f"Expected a square image of {SIZE}px or more from {provider.label}, received {img.size}"
+        )
+    return img if img.width == SIZE else img.resize((SIZE, SIZE), Image.Resampling.LANCZOS)
 
 
 def resolve_track_dir(track_ref: str) -> Path:
@@ -278,9 +386,15 @@ def prepare_recipe(
         validate_prompt(cached.get("prompt"))
         if cached.get("version", 1) != 1:
             raise ValueError("Unsupported saved prompt version")
-    settings = cached or {}
+    saved = cached or {}
+    # A saved recipe names its provider; one from before providers existed moves to today's default
+    provider = image_provider(
+        os.environ.get("IMAGE_PROVIDER") or saved.get("image_provider", DEFAULT_PROVIDER)
+    )
+    # The model and steps belong to the provider that saved them; the seed and prompt carry over
+    settings = saved if saved.get("image_provider") == provider.name else {}
     model = os.environ.get(
-        "IMAGE_MODEL", settings.get("image_model", DEFAULT_IMAGE_MODEL)
+        "IMAGE_MODEL", settings.get("image_model", provider.default_model)
     )
     if not isinstance(model, str) or not model.strip():
         raise ValueError("IMAGE_MODEL must be nonempty")
@@ -288,13 +402,13 @@ def prepare_recipe(
         steps
         if steps is not None
         else (
-            settings.get("steps", DEFAULT_STEPS.get(model))
+            settings.get("steps", provider.default_steps.get(model))
             if settings.get("image_model", model) == model
-            else DEFAULT_STEPS.get(model)
+            else provider.default_steps.get(model)
         )
     )
     actual_seed = (
-        seed if seed is not None else settings.get("seed", random.randint(0, 2**32 - 1))
+        seed if seed is not None else saved.get("seed", random.randint(0, 2**32 - 1))
     )
     if type(actual_seed) is not int or not 0 <= actual_seed < 2**32:
         raise ValueError("Seed must be an integer between 0 and 4294967295")
@@ -303,11 +417,10 @@ def prepare_recipe(
     ):
         raise ValueError("Steps must be a positive integer")
     if render:
-        require_key("TOGETHER_API_KEY")
-        if model in RETIRED_MODELS:
-            raise ValueError(
-                "Together FLUX Schnell is unavailable on serverless; set IMAGE_MODEL to a supported model"
-            )
+        for key in provider.keys:
+            require_key(key)
+        if model in provider.retired:
+            raise ValueError(provider.retired[model])
     if cached is not None:
         prompt = validate_prompt(cached["prompt"])
         source = cached.get("prompt_model", "supplied")
@@ -322,11 +435,12 @@ def prepare_recipe(
         "version": 1,
         "prompt": prompt,
         "prompt_model": source,
+        "image_provider": provider.name,
         "image_model": model,
         "seed": actual_seed,
         "steps": effective_steps,
-        "width": 512,
-        "height": 512,
+        "width": SIZE,
+        "height": SIZE,
     }
     atomic_write(cached_path, json_bytes(recipe))
     return recipe
@@ -386,7 +500,7 @@ def generate(
             print(recipe["prompt"])
             return
         print(
-            f"Generating with {recipe['image_model']}, seed {recipe['seed']}...",
+            f"Generating with {recipe['image_model']} on {recipe['image_provider']}, seed {recipe['seed']}...",
             file=sys.stderr,
         )
         img = generate_image(recipe)

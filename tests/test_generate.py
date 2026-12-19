@@ -603,6 +603,8 @@ class ProviderTests(unittest.TestCase):
         body = json.loads(requests[0].data)
         self.assertEqual(body["system"], g.SYSTEM_PROMPT)
         self.assertEqual(json.loads(body["prompt"])["genres"], ["tech-house"])
+        name, _, medium = json.loads(body["prompt"])["direction"].partition(": ")
+        self.assertEqual(g.DIRECTIONS[name], medium)
 
 
 if __name__ == "__main__":

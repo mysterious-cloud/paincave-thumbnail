@@ -99,10 +99,16 @@ can change the saved prompt without changing artwork.
    mysterious-llm (the `paincave-thumbnail` app: `mysterious llm show
    paincave-thumbnail`, which picks the model; no API key), turns
    `title`, `genres`, `bpm`, `key` from `metadata.json` into one image prompt.
-   System prompt (`SYSTEM_PROMPT` in `src/generate.py`):
-   surrealist fine art (Magritte, de Chirico, Dalí), night cities, big skies,
-   cosmic vistas; title as loose theme only; BPM sets mood; bold compositions
-   that read at 128px.
+   Art direction since 2026-12-19 (`SYSTEM_PROMPT` and `DIRECTIONS` in
+   `src/generate.py`; owner: the surrealist night-city covers "look quite dated
+   compared to what SUNO is producing"): a contemporary record label's cover.
+   One object, gesture or material drawn from the title, centered with empty
+   space, a named palette of two to four colours, BPM sets the energy, no
+   scenes (cityscapes, a lone figure). The code draws the medium at random for
+   each new prompt (print, spray, studio 3D, analog photo, collage, macro), so
+   a catalogue's covers differ: left to choose, Claude picked 3D chrome for
+   three covers of five. Covers made before keep their art until regenerated
+   with `--regenerate --new-prompt`.
 2. Save the prompt and image settings **before** requesting a render. The
    [provider](#image-providers) renders one image, answered as base64. It must
    decode into a square of 512px or more, and is reduced to 512×512.

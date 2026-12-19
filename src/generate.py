@@ -133,20 +133,21 @@ class Cloudflare(ImageProvider):
     label = "Cloudflare"
     default_model = "@cf/black-forest-labs/flux-2-klein-4b"
     keys = ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN")
-    # These take JSON and choose their own size (1024px); every other model takes a form with width and height.
-    # FLUX.1 schnell: its page's example sends a seed, its schema lists only prompt and steps (8 at most).
+    # These take JSON and choose their own size (1024px); every other model takes a form with seed, width and height.
+    # FLUX.1 schnell takes only prompt and steps (8 at most): a seed is refused (400, tried 2026-12-19), so its
+    # images can't be repeated.
     json_models = {"@cf/black-forest-labs/flux-1-schnell"}
 
     def render(self, recipe: dict) -> Image.Image:
         model = recipe["image_model"]
-        fields = {"prompt": recipe["prompt"], "seed": recipe["seed"]}
+        fields = {"prompt": recipe["prompt"]}
         if recipe["steps"] is not None:
             fields["steps"] = recipe["steps"]
         if model in self.json_models:
             body, content_type = json.dumps(fields).encode(), "application/json"
         else:
             boundary = uuid.uuid4().hex
-            fields |= {"width": SIZE, "height": SIZE}
+            fields |= {"seed": recipe["seed"], "width": SIZE, "height": SIZE}
             body = "".join(
                 f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
                 for key, value in fields.items()

@@ -60,9 +60,9 @@ Cloudflare's [pricing](https://developers.cloudflare.com/workers-ai/platform/pri
 (read 2026-12-19): FLUX.2 klein 4B costs 26.05 neurons per 512px output tile, so
 one cover; 10,000 neurons a day are free, then $0.011 per 1,000. Why the move:
 Together answered 503 for Juggernaut Lightning Flux and its FLUX.2 models on
-2026-12-18 and 19. TODO: the Cloudflare provider has offline contract tests only;
-it has not rendered a live image, and FLUX.1 schnell's seed is unconfirmed (its
-page's example sends one, its schema lists only prompt and steps).
+2026-12-18 and 19. The default model rendered its first live cover on 2026-12-19. TODO: FLUX.1
+schnell is untried live, and its seed is unconfirmed (its page's example sends
+one, its schema lists only prompt and steps).
 
 Together marks `black-forest-labs/FLUX.1-schnell` unavailable on serverless; the
 CLI rejects it there before spending on a prompt.

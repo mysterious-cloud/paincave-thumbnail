@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pain Cave Thumbnail Generator — cached prompts, and artwork from an image provider (Cloudflare Workers AI, Together)."""
+"""Pain Cave Thumbnail Generator — cached prompts, and artwork from an image provider (Cloudflare Workers AI)."""
 
 import argparse
 import base64
@@ -19,7 +19,6 @@ from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, features
-from together import Together, TogetherError
 
 TRACKS_DIR = Path(
     os.environ.get(
@@ -133,7 +132,6 @@ class ImageProvider:
     default_model: str
     keys: tuple[str, ...]
     default_steps: dict[str, int] = {}
-    retired: dict[str, str] = {}
 
     def render(self, recipe: dict) -> Image.Image:
         raise NotImplementedError
@@ -199,40 +197,7 @@ class Cloudflare(ImageProvider):
             return text[:200]
 
 
-class TogetherAI(ImageProvider):
-    """Together's image API: https://docs.together.ai/reference/post-images-generations"""
-
-    name = "together"
-    label = "Together"
-    default_model = "Rundiffusion/Juggernaut-Lightning-Flux"
-    keys = ("TOGETHER_API_KEY",)
-    default_steps = {default_model: 28}
-    retired = dict.fromkeys(
-        ("black-forest-labs/FLUX.1-schnell", "black-forest-labs/FLUX.1-schnell-Free"),
-        "Together FLUX Schnell is unavailable on serverless; set IMAGE_MODEL to a supported model",
-    )
-
-    def render(self, recipe: dict) -> Image.Image:
-        with Together(timeout=60, max_retries=0) as client:
-            response = client.images.generate(
-                prompt=recipe["prompt"],
-                model=recipe["image_model"],
-                width=SIZE,
-                height=SIZE,
-                seed=recipe["seed"],
-                n=1,
-                response_format="base64",
-                output_format="png",
-                **({"steps": recipe["steps"]} if recipe["steps"] is not None else {}),
-            )
-        data = getattr(response, "data", None)
-        return decode_image(
-            getattr(data[0], "b64_json", None) if isinstance(data, list) and data else None,
-            self.label,
-        )
-
-
-PROVIDERS = {provider.name: provider for provider in (Cloudflare(), TogetherAI())}
+PROVIDERS = {provider.name: provider for provider in (Cloudflare(),)}
 DEFAULT_PROVIDER = Cloudflare.name
 
 
@@ -243,8 +208,7 @@ def image_provider(name) -> ImageProvider:
 
 
 def generate_image(recipe: dict) -> Image.Image:
-    # A recipe saved before providers existed is Together's
-    provider = image_provider(recipe.get("image_provider", TogetherAI.name))
+    provider = image_provider(recipe["image_provider"])
     img = provider.render(recipe)
     if img.width != img.height or img.width < SIZE:
         raise ValueError(
@@ -401,9 +365,11 @@ def prepare_recipe(
         if cached.get("version", 1) != 1:
             raise ValueError("Unsupported saved prompt version")
     saved = cached or {}
-    # A saved recipe names its provider; one from before providers existed moves to today's default
+    # A saved recipe keeps its provider; one whose provider is gone (Together, dropped 2026-12-19) or that names
+    # none moves to the default
+    named = saved.get("image_provider")
     provider = image_provider(
-        os.environ.get("IMAGE_PROVIDER") or saved.get("image_provider", DEFAULT_PROVIDER)
+        os.environ.get("IMAGE_PROVIDER") or (named if named in PROVIDERS else DEFAULT_PROVIDER)
     )
     # The model and steps belong to the provider that saved them; the seed and prompt carry over
     settings = saved if saved.get("image_provider") == provider.name else {}
@@ -433,8 +399,6 @@ def prepare_recipe(
     if render:
         for key in provider.keys:
             require_key(key)
-        if model in provider.retired:
-            raise ValueError(provider.retired[model])
     if cached is not None:
         prompt = validate_prompt(cached["prompt"])
         source = cached.get("prompt_model", "supplied")
@@ -568,7 +532,7 @@ def main():
             new_prompt=args.new_prompt,
             steps=args.steps,
         )
-    except (OSError, ValueError, TogetherError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"Thumbnail error: {exc}", file=sys.stderr)
         return 1
     return 0

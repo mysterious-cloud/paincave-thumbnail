@@ -12,9 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import httpx
 from PIL import Image
-from together import Together
 
 SPEC = importlib.util.spec_from_file_location(
     "generate", Path(__file__).parents[1] / "src/generate.py"
@@ -227,60 +225,59 @@ class ThumbnailTests(unittest.TestCase):
         self.prompt.assert_called_once()
 
     def test_provider_switch_keeps_prompt_and_seed_not_model_or_steps(self):
+        class Other(g.ImageProvider):
+            name, label, default_model, keys = "other", "Other", "other/model", ("OTHER_KEY",)
+            default_steps = {"other/model": 28}
+
+        self.enterContext(patch.dict(g.PROVIDERS, {"other": Other()}))
         self.run_generator(prompt_only=True, seed=7, steps=6)
-        os.environ |= {"IMAGE_PROVIDER": "together", "TOGETHER_API_KEY": "audit-placeholder"}
+        os.environ["IMAGE_PROVIDER"] = "other"
+        with self.assertRaisesRegex(ValueError, "OTHER_KEY"):
+            self.run_generator()
+        os.environ["OTHER_KEY"] = "audit-placeholder"
         self.run_generator()
         recipe = self.render.call_args.args[0]
-        self.assertEqual(recipe["image_provider"], "together")
-        self.assertEqual(recipe["image_model"], g.TogetherAI.default_model)
+        self.assertEqual((recipe["image_provider"], recipe["image_model"]), ("other", "other/model"))
         self.assertEqual((recipe["seed"], recipe["steps"]), (7, 28))
         self.prompt.assert_called_once()
-        # The saved recipe now names Together, and is reused as saved without the override
+        # The saved recipe now names it, and is reused as saved without the override
         os.environ.pop("IMAGE_PROVIDER")
         self.run_generator(regenerate=True)
         self.assertEqual(self.render.call_args.args[0], recipe)
 
-    def test_recipe_from_before_providers_moves_to_the_default_provider(self):
-        (self.track / "thumbnail-prompt.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "prompt": "A moon",
-                    "image_model": g.TogetherAI.default_model,
-                    "seed": 9,
-                    "steps": 28,
-                }
-            )
-        )
-        self.run_generator()
-        recipe = self.render.call_args.args[0]
-        self.assertEqual(recipe["image_provider"], "cloudflare")
-        self.assertEqual(recipe["image_model"], g.Cloudflare.default_model)
-        self.assertEqual((recipe["prompt"], recipe["seed"], recipe["steps"]), ("A moon", 9, None))
+    def test_recipe_without_a_provider_or_with_a_dropped_one_moves_to_the_default(self):
+        for named in ({}, {"image_provider": "together"}):
+            with self.subTest(named=named):
+                (self.track / "thumbnail-prompt.json").write_text(
+                    json.dumps(
+                        {
+                            "version": 1,
+                            "prompt": "A moon",
+                            "image_model": "Rundiffusion/Juggernaut-Lightning-Flux",
+                            "seed": 9,
+                            "steps": 28,
+                        }
+                        | named
+                    )
+                )
+                self.run_generator(regenerate=True)
+                recipe = self.render.call_args.args[0]
+                self.assertEqual(recipe["image_provider"], "cloudflare")
+                self.assertEqual(recipe["image_model"], g.Cloudflare.default_model)
+                self.assertEqual(
+                    (recipe["prompt"], recipe["seed"], recipe["steps"]), ("A moon", 9, None)
+                )
         self.prompt.assert_not_called()
 
     def test_unknown_provider_fails_before_claude(self):
         os.environ["IMAGE_PROVIDER"] = "nowhere"
-        with self.assertRaisesRegex(ValueError, "cloudflare, together"):
+        with self.assertRaisesRegex(ValueError, "one of: cloudflare"):
             self.run_generator()
         self.prompt.assert_not_called()
 
     def test_missing_image_key_fails_before_claude(self):
         os.environ.pop("CLOUDFLARE_API_TOKEN")
         with self.assertRaisesRegex(ValueError, "CLOUDFLARE_API_TOKEN"):
-            self.run_generator()
-        os.environ["IMAGE_PROVIDER"] = "together"
-        with self.assertRaisesRegex(ValueError, "TOGETHER_API_KEY"):
-            self.run_generator()
-        self.prompt.assert_not_called()
-
-    def test_retired_model_fails_before_claude(self):
-        os.environ |= {
-            "IMAGE_PROVIDER": "together",
-            "TOGETHER_API_KEY": "audit-placeholder",
-            "IMAGE_MODEL": "black-forest-labs/FLUX.1-schnell",
-        }
-        with self.assertRaisesRegex(ValueError, "unavailable"):
             self.run_generator()
         self.prompt.assert_not_called()
 
@@ -392,13 +389,6 @@ class ProviderTests(unittest.TestCase):
                 side_effect=AssertionError("Network forbidden"),
             )
         )
-        # No image_provider: a recipe saved before providers existed is Together's
-        self.recipe = {
-            "prompt": "A moon",
-            "image_model": g.TogetherAI.default_model,
-            "seed": 42,
-            "steps": 28,
-        }
         self.cloudflare_recipe = {
             "prompt": "A moon",
             "image_provider": "cloudflare",
@@ -488,90 +478,6 @@ class ProviderTests(unittest.TestCase):
         ):
             with self.subTest(result=str(result)[:60]), self.assertRaises(ValueError):
                 self.cloudflare({"success": True, "result": result}, [])
-
-    def image_response(self, data, requests):
-        def handler(request):
-            requests.append(json.loads(request.content))
-            return httpx.Response(
-                200,
-                json={"id": "audit", "model": "audit", "object": "list", "data": data},
-            )
-
-        client = Together(
-            api_key="audit-placeholder",
-            http_client=httpx.Client(transport=httpx.MockTransport(handler)),
-        )
-        with patch.object(g, "Together", return_value=client):
-            return g.generate_image(self.recipe)
-
-    def test_together_wire_contract_and_image_decode(self):
-        buf = io.BytesIO()
-        Image.new("RGB", (512, 512), "blue").save(buf, "PNG")
-        requests = []
-        result = self.image_response(
-            [
-                {
-                    "index": 0,
-                    "type": "b64_json",
-                    "b64_json": base64.b64encode(buf.getvalue()).decode(),
-                }
-            ],
-            requests,
-        )
-        self.assertEqual(result.size, (512, 512))
-        self.assertEqual(
-            requests,
-            [
-                {
-                    "prompt": "A moon",
-                    "model": g.TogetherAI.default_model,
-                    "seed": 42,
-                    "steps": 28,
-                    "width": 512,
-                    "height": 512,
-                    "n": 1,
-                    "response_format": "base64",
-                    "output_format": "png",
-                }
-            ],
-        )
-
-    def test_image_server_error_is_not_automatically_resubmitted(self):
-        requests = []
-
-        def handler(request):
-            requests.append(request)
-            return httpx.Response(500, json={"error": {"message": "temporary failure"}})
-
-        def client_factory(**kwargs):
-            return Together(
-                api_key="audit-placeholder",
-                http_client=httpx.Client(transport=httpx.MockTransport(handler)),
-                **kwargs,
-            )
-
-        with patch.object(g, "Together", side_effect=client_factory):
-            with self.assertRaises(g.TogetherError):
-                g.generate_image(self.recipe)
-        self.assertEqual(len(requests), 1)
-
-    def test_invalid_image_responses_are_rejected(self):
-        buf = io.BytesIO()
-        Image.new("RGB", (768, 512)).save(buf, "PNG")
-        cases = [
-            None,
-            [],
-            [{"index": 0, "type": "url", "url": "https://example.com/image.png"}],
-        ]
-        for content in (
-            "%%%",
-            base64.b64encode(b"not an image").decode(),
-            base64.b64encode(buf.getvalue()).decode(),
-        ):
-            cases.append([{"index": 0, "type": "b64_json", "b64_json": content}])
-        for data in cases:
-            with self.subTest(data=str(data)[:80]), self.assertRaises(ValueError):
-                self.image_response(data, [])
 
     def test_mysterious_llm_receives_genres_and_needs_no_key(self):
         requests = []

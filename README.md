@@ -32,7 +32,6 @@ Variables and defaults: [`../paincave/docs/development.md` §4](../paincave/docs
 | `IMAGE_PROVIDER` | `cloudflare` for a new recipe; overrides a saved provider when set ([Image providers](#image-providers)) |
 | `IMAGE_MODEL` | The provider's default for a new recipe; overrides a saved model when set, and must be one of the active provider's |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | `cloudflare`: needed only when rendering a new image. The token needs the *Workers AI* permission (the dashboard's "Workers AI" token template) |
-| `TOGETHER_API_KEY` | `together`: needed only when rendering a new image |
 
 Skipping existing artwork, repairing derivatives and printing a cached prompt need
 no API keys. Rendering a saved/supplied prompt needs only the provider's keys. A fresh
@@ -48,24 +47,23 @@ more, which the generator reduces to 512px.
 | `IMAGE_PROVIDER` | Service | Default model | Request |
 |---|---|---|---|
 | `cloudflare` (default since 2026-12-19) | [Workers AI](https://developers.cloudflare.com/workers-ai/models/) REST API | `@cf/black-forest-labs/flux-2-klein-4b` | A form with prompt, seed, width and height (512px); steps are fixed at 4. `@cf/black-forest-labs/flux-1-schnell` takes JSON with only prompt and steps (no seed, so not repeatable) and answers 1024px |
-| `together` | [Together image API](https://docs.together.ai/reference/post-images-generations) | `Rundiffusion/Juggernaut-Lightning-Flux` (28 steps) | 512px PNG as base64 |
 
 A recipe names its provider (`image_provider`). Without `IMAGE_PROVIDER`, a saved
-recipe keeps its provider, model and steps. A recipe from before providers
-existed (no `image_provider`: all Together's) moves to the default provider. On a
-change of provider the prompt and seed carry over; the model and steps become
-the new provider's defaults.
+recipe keeps its provider, model and steps. A recipe that names none, or one that
+is gone, moves to the default provider. On a change of provider the prompt and
+seed carry over; the model and steps become the new provider's defaults.
+
+Cloudflare is the only provider (owner 2026-12-19: "We want one reliable approach
+- cloudflare"). Together, the first one, was dropped that day: it answered 503 for
+Juggernaut Lightning Flux and its FLUX.2 models on 2026-12-18 and 19, so imports
+landed without art. Covers made there keep their art; regenerating one renders it
+on Cloudflare.
 
 Cloudflare's [pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
 (read 2026-12-19): FLUX.2 klein 4B costs 26.05 neurons per 512px output tile, so
-one cover; 10,000 neurons a day are free, then $0.011 per 1,000. Why the move:
-Together answered 503 for Juggernaut Lightning Flux and its FLUX.2 models on
-2026-12-18 and 19. Both models rendered live on 2026-12-19; FLUX.1 schnell refuses a seed, so
-none is sent.
-
-Together marks `black-forest-labs/FLUX.1-schnell` unavailable on serverless; the
-CLI rejects it there before spending on a prompt.
-[Provider status](https://www.together.ai/models/flux-1-schnell-2).
+one cover; 10,000 neurons a day are free, then $0.011 per 1,000 on Workers Paid.
+On the free plan a day's allowance used up answers 429 until 00:00 UTC. Both
+models rendered live on 2026-12-19; FLUX.1 schnell refuses a seed, so none is sent.
 
 ## Usage
 
@@ -154,14 +152,10 @@ The prompt request to mysterious-llm waits up to 180 seconds, with no retry. Eve
 60-second request timeout and no automatic retries: an ambiguous timeout may have
 already generated a billed image, so rerunning explicitly can incur another charge.
 
-Together's Juggernaut Lightning starts at 28 steps, matching Together's published
-example; Cloudflare's default sends none (FLUX.2 klein is fixed at 4). `--steps`
-overrides this and is saved. Switching to another model drops the old model's step
-count and uses provider defaults unless `--steps` is supplied.
-Model overrides must support the provider's request contract above.
-These settings have offline contract coverage; live image quality, cost and
-latency have not been benchmarked. [Together model example](https://www.together.ai/models/juggernaut-lightning-flux),
-[image API](https://docs.together.ai/reference/post-images-generations).
+The default sends no steps (FLUX.2 klein is fixed at 4). `--steps` overrides this
+and is saved. Switching to another model drops the old model's step count and uses
+provider defaults unless `--steps` is supplied. Model overrides must support the
+provider's request contract above.
 
 A saved prompt, seed and settings support repeatable requests; provider model
 updates can still change pixels. Preserve the accepted master. Metadata changes

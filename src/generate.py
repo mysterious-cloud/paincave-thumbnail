@@ -40,23 +40,33 @@ SIZE = 512
 AVIF_QUALITY = 60
 AVIF_SPEED = 8
 
-SYSTEM_PROMPT = """\
-You are a visual concept designer for album artwork. Given track metadata, \
-you produce a single image generation prompt for FLUX.1 (a text-to-image AI model).
+# One is drawn per new prompt, so a catalogue's covers differ in medium; Claude given the choice picked 3D chrome most times
+DIRECTIONS = {
+    "print": "risograph or screen print, two or three flat ink colours on off-white paper, halftone grain, slight misregistration",
+    "spray": "airbrushed or sprayed pigment, soft-edged shapes, speckle and overspray, on paper or on black",
+    "studio 3D": "one glossy chrome, glass or soft-matte object floating on a smooth colour gradient, soft studio light",
+    "analog photo": "35mm film, close crop, motion blur, heavy grain, light leaks or direct flash",
+    "collage": "cut paper and photo fragments, torn edges, bold blocks of flat colour",
+    "macro": "liquid, fabric, smoke or refracted light filling the frame, abstract",
+}
 
-Style — surrealist fine art like Magritte, de Chirico, or Dalí:
-- Night cities with glowing windows, neon reflections, rain-slicked streets
-- Dramatic cloud formations, skies that dominate the frame
-- Surreal cityscapes, impossible architecture, liminal spaces
-- Cosmic vistas, nebulae, planets, vast empty space
-- Silhouetted figures, distant people, mysterious observers
-- Dreamlike atmosphere, mysterious and contemplative
-- Rich color palettes, dramatic lighting, deep shadows
+SYSTEM_PROMPT = """\
+You are the art director of a contemporary record label. Given track metadata and a direction, \
+you write a single image generation prompt for FLUX (a text-to-image AI model): the track's square cover.
+
+Concept — one idea drawn from the title:
+- A single object, gesture or material that suggests the title, never its literal words.
+- Make it specific to this title: not a plain sphere, orb or cube.
+- No scenes: no cityscapes, skylines, landscapes, or a lone figure seen from behind.
+
+Direction — the metadata's "direction" is the medium. Use it, and describe the image in its terms.
 
 Rules:
-- Use the track title as loose thematic inspiration, never the literal words.
-- Match mood to BPM: slow = mysterious/meditative, fast = intense/dynamic.
-- Bold simple compositions — must read well at 128x128 pixels.
+- One bold subject, centered, with generous empty space around it — it must read at 128x128 pixels.
+- Name a palette of two to four specific colours. BPM sets the energy: slow = soft, muted, spacious; \
+fast = saturated, high-contrast, kinetic.
+- Two or three sentences, ending with "contemporary album cover design".
+- Describe only what is seen: no BPM, tempo, genre or track title in the prompt.
 - CRITICAL: Never mention text, typography, letters, or writing. Just describe the visual.
 - Output ONLY the prompt, nothing else.\
 """
@@ -69,7 +79,10 @@ def require_key(name: str):
 
 def build_prompt(meta: dict) -> tuple[str, str]:
     """Claude writes the image prompt through mysterious-llm (the owner's subscription, no API key): (prompt, model)."""
-    message = {key: meta.get(key) for key in ("title", "genres", "bpm", "key")}
+    name = random.choice(list(DIRECTIONS))
+    message = {key: meta.get(key) for key in ("title", "genres", "bpm", "key")} | {
+        "direction": f"{name}: {DIRECTIONS[name]}"
+    }
     request = urllib.request.Request(
         LLM_URL,
         data=json.dumps(

@@ -9,6 +9,8 @@ Shared conventions, pipeline and workflow: `../paincave/CLAUDE.md` and
 
 - AVIF is the only thumbnail output format. Do not add alternate formats unless requested.
 - Single-file CLI: everything stays in `src/generate.py` (argparse, no package/`__init__.py` structure).
+- Image services are `ImageProvider` subclasses in `PROVIDERS` (README → Image providers). `render` makes one
+  request and never retries; a new provider gets a wire-contract test.
 - Keys come from `../paincave/.env`. Never add a local `.env`; never print key values.
 - Run through `../paincave/bin/thumbnail.sh` so env is loaded.
 - New renders cost API calls; existing art is skipped/repaired locally unless

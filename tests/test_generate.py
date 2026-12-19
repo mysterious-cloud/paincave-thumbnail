@@ -467,7 +467,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(result.size, (512, 512))
         self.assertEqual(requests[0].get_header("Content-type"), "application/json")
         self.assertEqual(
-            json.loads(requests[0].data), {"prompt": "A moon", "seed": 42, "steps": 4}
+            json.loads(requests[0].data), {"prompt": "A moon", "steps": 4}
         )
 
     def test_cloudflare_refusals_and_invalid_images_are_rejected_without_a_retry(self):

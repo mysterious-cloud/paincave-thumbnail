@@ -47,7 +47,7 @@ more, which the generator reduces to 512px.
 
 | `IMAGE_PROVIDER` | Service | Default model | Request |
 |---|---|---|---|
-| `cloudflare` (default since 2026-12-19) | [Workers AI](https://developers.cloudflare.com/workers-ai/models/) REST API | `@cf/black-forest-labs/flux-2-klein-4b` | A form with prompt, seed, width and height (512px); steps are fixed at 4. `@cf/black-forest-labs/flux-1-schnell` takes JSON and answers 1024px |
+| `cloudflare` (default since 2026-12-19) | [Workers AI](https://developers.cloudflare.com/workers-ai/models/) REST API | `@cf/black-forest-labs/flux-2-klein-4b` | A form with prompt, seed, width and height (512px); steps are fixed at 4. `@cf/black-forest-labs/flux-1-schnell` takes JSON with only prompt and steps (no seed, so not repeatable) and answers 1024px |
 | `together` | [Together image API](https://docs.together.ai/reference/post-images-generations) | `Rundiffusion/Juggernaut-Lightning-Flux` (28 steps) | 512px PNG as base64 |
 
 A recipe names its provider (`image_provider`). Without `IMAGE_PROVIDER`, a saved
@@ -60,9 +60,8 @@ Cloudflare's [pricing](https://developers.cloudflare.com/workers-ai/platform/pri
 (read 2026-12-19): FLUX.2 klein 4B costs 26.05 neurons per 512px output tile, so
 one cover; 10,000 neurons a day are free, then $0.011 per 1,000. Why the move:
 Together answered 503 for Juggernaut Lightning Flux and its FLUX.2 models on
-2026-12-18 and 19. The default model rendered its first live cover on 2026-12-19. TODO: FLUX.1
-schnell is untried live, and its seed is unconfirmed (its page's example sends
-one, its schema lists only prompt and steps).
+2026-12-18 and 19. Both models rendered live on 2026-12-19; FLUX.1 schnell refuses a seed, so
+none is sent.
 
 Together marks `black-forest-labs/FLUX.1-schnell` unavailable on serverless; the
 CLI rejects it there before spending on a prompt.
